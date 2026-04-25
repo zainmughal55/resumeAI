@@ -133,37 +133,40 @@ function buildATSHTML(name: string, email: string, sections: RewrittenSections):
 </html>`;
 }
 
-async function htmlToPDF(html: string): Promise<Buffer> {
+async function renderPage(page: Awaited<ReturnType<Awaited<ReturnType<typeof puppeteer.launch>>['newPage']>>, html: string): Promise<Buffer> {
+  await page.setContent(html, { waitUntil: 'load' });
+  const pdf = await page.pdf({
+    format: 'A4',
+    printBackground: true,
+    margin: { top: '0mm', bottom: '0mm', left: '0mm', right: '0mm' },
+  });
+  return Buffer.from(pdf);
+}
+
+export async function generateBothPDFs(
+  name: string,
+  email: string,
+  polishedSections: RewrittenSections,
+  atsSections: RewrittenSections
+): Promise<{ polished: Buffer; ats: Buffer }> {
+  const executablePath =
+    process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+      : process.env.CHROME_PATH ?? 'google-chrome-stable';
+
   const browser = await puppeteer.launch({
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    headless: true,
+    headless: 'new' as const,
+    executablePath,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
   });
   try {
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'networkidle0' });
-    const pdf = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: { top: '0mm', bottom: '0mm', left: '0mm', right: '0mm' },
-    });
-    return Buffer.from(pdf);
+    const [polishedPage, atsPage] = await Promise.all([browser.newPage(), browser.newPage()]);
+    const [polished, ats] = await Promise.all([
+      renderPage(polishedPage, buildPolishedHTML(name, email, polishedSections)),
+      renderPage(atsPage, buildATSHTML(name, email, atsSections)),
+    ]);
+    return { polished, ats };
   } finally {
     await browser.close();
   }
-}
-
-export async function generatePolishedPDF(
-  name: string,
-  email: string,
-  sections: RewrittenSections
-): Promise<Buffer> {
-  return htmlToPDF(buildPolishedHTML(name, email, sections));
-}
-
-export async function generateATSPDF(
-  name: string,
-  email: string,
-  sections: RewrittenSections
-): Promise<Buffer> {
-  return htmlToPDF(buildATSHTML(name, email, sections));
 }

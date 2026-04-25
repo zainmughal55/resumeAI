@@ -9,10 +9,11 @@ import { ResumeCard } from '@/components/dashboard/ResumeCard';
 import { useAuthStore } from '@/stores/authStore';
 import { useResumeStore } from '@/stores/resumeStore';
 import { useToast } from '@/hooks/use-toast';
+import api from '@/lib/api';
 import { PLAN_LIMITS } from '../../../../shared/types/plans';
 
 function DashboardContent() {
-  const { user } = useAuthStore();
+  const { user, fetchMe } = useAuthStore();
   const { resumes, fetchResumes, isFetching } = useResumeStore();
   const { toast } = useToast();
   const searchParams = useSearchParams();
@@ -22,14 +23,25 @@ function DashboardContent() {
   }, [fetchResumes]);
 
   useEffect(() => {
-    if (searchParams.get('payment') === 'success') {
-      toast({ title: 'Payment successful!', description: 'Your plan has been upgraded. Enjoy ResumeAI!' });
-    }
-  }, [searchParams, toast]);
+    if (searchParams.get('payment') !== 'success') return;
+
+    api.post<{ success: boolean; data: { plan: string; changed: boolean } }>('/payment/sync-plan')
+      .then(async (res: { data: { success: boolean; data: { plan: string; changed: boolean } } }) => {
+        await fetchMe();
+        const plan = res.data.data.plan;
+        toast({
+          title: 'Payment successful!',
+          description: `Your plan has been upgraded to ${plan.charAt(0).toUpperCase() + plan.slice(1)}. Enjoy ResumeAI!`,
+        });
+      })
+      .catch(() => {
+        toast({ title: 'Payment received', description: 'Your plan will be updated shortly.' });
+      });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const limit = user ? PLAN_LIMITS[user.plan].optimizationsPerMonth : 1;
   const used = user?.usageThisMonth ?? 0;
-  const usagePercent = limit === Infinity ? 0 : Math.round((used / limit) * 100);
 
   return (
     <div className="space-y-8 animate-fade-in">

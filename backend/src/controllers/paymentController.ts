@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
-import { createCheckoutUrl, verifyWebhookSignature, LSWebhookPayload } from '../services/paymentService';
+import { createCheckoutUrl, verifyWebhookSignature, getActiveSubscriptionByEmail, LSWebhookPayload } from '../services/paymentService';
 import { User } from '../models/User';
 import { Subscription } from '../models/Subscription';
 import { env } from '../config/env';
@@ -128,6 +128,34 @@ export const lemonSqueezyWebhook = asyncHandler(async (req: Request, res: Respon
   }
 
   res.json({ received: true });
+});
+
+export const syncPlan = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const user = req.user!;
+  const result = await getActiveSubscriptionByEmail(user.email);
+
+  if (!result) {
+    res.json({ success: true, data: { plan: user.plan, changed: false } });
+    return;
+  }
+
+  if (result.plan !== user.plan) {
+    await User.findByIdAndUpdate(user._id, { plan: result.plan, usageThisMonth: 0 });
+    await Subscription.findOneAndUpdate(
+      { lsSubscriptionId: result.lsSubscriptionId },
+      {
+        userId: user._id,
+        lsSubscriptionId: result.lsSubscriptionId,
+        plan: result.plan,
+        status: 'active',
+        currentPeriodEnd: result.renewsAt ?? undefined,
+      },
+      { upsert: true, new: true }
+    );
+    logger.info(`Plan synced for user ${user._id}: ${user.plan} → ${result.plan}`);
+  }
+
+  res.json({ success: true, data: { plan: result.plan, changed: result.plan !== user.plan } });
 });
 
 export const getSubscription = asyncHandler(async (req: AuthRequest, res: Response) => {

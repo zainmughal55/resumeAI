@@ -4,22 +4,38 @@ import { env } from '../config/env';
 import { IResumeParsedSection, IResumeAnalysis } from '../models/Resume';
 import { logger } from '../utils/logger';
 
-// llama-3.1-8b-instant: free tier — 14,400 req/day, 30 RPM, no card required
+// llama-3.1-8b-instant: free tier — 14,400 req/day, 30 RPM, 6,000 TPM
 const groq = new Groq({ apiKey: env.GROQ_API_KEY });
 
-async function callAI(systemPrompt: string, userContent: string): Promise<unknown> {
-  const response = await groq.chat.completions.create({
-    model: 'llama-3.1-8b-instant',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userContent },
-    ],
-    temperature: 0.3,
-    max_tokens: 2048,
-    response_format: { type: 'json_object' },
-  });
-  const text = response.choices[0]?.message?.content ?? '{}';
-  return JSON.parse(text);
+function extractRetryAfterMs(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  const match = msg.match(/try again in ([\d.]+)s/i);
+  return match ? Math.ceil(parseFloat(match[1]) * 1000) + 500 : null;
+}
+
+async function callAI(systemPrompt: string, userContent: string, retries = 2): Promise<unknown> {
+  try {
+    const response = await groq.chat.completions.create({
+      model: 'llama-3.1-8b-instant',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+      temperature: 0.3,
+      max_tokens: 1200,
+      response_format: { type: 'json_object' },
+    });
+    const text = response.choices[0]?.message?.content ?? '{}';
+    return JSON.parse(text);
+  } catch (err) {
+    const waitMs = extractRetryAfterMs(err);
+    if (waitMs && retries > 0) {
+      logger.warn(`Groq rate limit hit — retrying in ${waitMs}ms`);
+      await new Promise(res => setTimeout(res, waitMs));
+      return callAI(systemPrompt, userContent, retries - 1);
+    }
+    throw err;
+  }
 }
 
 // ---------- Analysis ----------
@@ -47,7 +63,7 @@ export async function analyzeResume(
 Return only valid JSON, nothing else.`;
 
   try {
-    const raw = await callAI(systemPrompt, `Resume text:\n\n${rawText.slice(0, 6000)}`);
+    const raw = await callAI(systemPrompt, `Resume text:\n\n${rawText.slice(0, 3000)}`);
     const result = analysisSchema.parse(raw);
     return {
       detectedSkills: result.detectedSkills,
@@ -78,13 +94,42 @@ export interface RewrittenSections {
   projects?:       string;
 }
 
+function coerceToString(val: unknown): unknown {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (typeof item === 'object' && item !== null) {
+          return Object.values(item as Record<string, unknown>)
+            .filter((v) => v != null && v !== '')
+            .map((v) => (Array.isArray(v) ? v.join(', ') : String(v)))
+            .join(' | ');
+        }
+        return String(item);
+      })
+      .join('\n');
+  }
+  if (typeof val === 'object' && val !== null) {
+    return Object.values(val as Record<string, unknown>)
+      .filter((v) => v != null && v !== '')
+      .map((v) => (Array.isArray(v) ? v.join(', ') : String(v)))
+      .join('\n');
+  }
+  return val;
+}
+
+const coercedStr = (fallback: string) =>
+  z.preprocess(coerceToString, z.string().catch(fallback));
+const coercedOptional = z.preprocess(coerceToString, z.string().optional()).catch(undefined);
+
 const rewrittenSectionsSchema = z.object({
-  summary:        z.string().catch(''),
-  experience:     z.string().catch(''),
-  education:      z.string().catch(''),
-  skills:         z.string().catch(''),
-  certifications: z.string().optional(),
-  projects:       z.string().optional(),
+  summary:        coercedStr(''),
+  experience:     coercedStr(''),
+  education:      coercedStr(''),
+  skills:         coercedStr(''),
+  certifications: coercedOptional,
+  projects:       coercedOptional,
 });
 
 function parseRewrittenSections(raw: unknown): RewrittenSections {
@@ -114,7 +159,7 @@ Rules:
 
 Return only valid JSON, nothing else.`;
 
-  const raw = await callAI(systemPrompt, JSON.stringify({ sections }).slice(0, 6000));
+  const raw = await callAI(systemPrompt, JSON.stringify({ sections }).slice(0, 3000));
   return parseRewrittenSections(raw);
 }
 
@@ -138,6 +183,6 @@ Strict ATS rules:
 
 Return only valid JSON, nothing else.`;
 
-  const raw = await callAI(systemPrompt, JSON.stringify({ sections }).slice(0, 6000));
+  const raw = await callAI(systemPrompt, JSON.stringify({ sections }).slice(0, 3000));
   return parseRewrittenSections(raw);
 }

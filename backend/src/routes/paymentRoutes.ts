@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { protect } from '../middleware/authMiddleware';
-import { getPlans, createCheckout, lemonSqueezyWebhook, getSubscription } from '../controllers/paymentController';
+import { getPlans, createCheckout, lemonSqueezyWebhook, syncPlan, getSubscription } from '../controllers/paymentController';
 
 const router = Router();
 
@@ -13,6 +13,7 @@ router.post('/webhook', lemonSqueezyWebhook);
 // Protected
 router.use(protect);
 router.post('/create-checkout', createCheckout);
+router.post('/sync-plan', syncPlan);
 router.get('/subscription', getSubscription);
 
 export default router;

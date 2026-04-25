@@ -74,6 +74,36 @@ export function verifyWebhookSignature(rawBody: Buffer, signature: string): bool
   }
 }
 
+export async function getActiveSubscriptionByEmail(
+  email: string
+): Promise<{ plan: 'basic' | 'pro'; lsSubscriptionId: string; renewsAt: Date | null } | null> {
+  const url = `${LS_API}/subscriptions?filter[user_email]=${encodeURIComponent(email)}&filter[status]=active`;
+  const res = await nodeFetch(url, { headers: lsHeaders() });
+  if (!res.ok) return null;
+
+  const json = (await res.json()) as {
+    data: Array<{
+      id: string;
+      attributes: { status: string; variant_id: number; renews_at: string | null };
+    }>;
+  };
+
+  const active = json.data.find((s) => s.attributes.status === 'active');
+  if (!active) return null;
+
+  const variantId = String(active.attributes.variant_id);
+  let plan: 'basic' | 'pro' | null = null;
+  if (variantId === PLAN_VARIANT_IDS.basic)  plan = 'basic';
+  if (variantId === PLAN_VARIANT_IDS.pro)    plan = 'pro';
+  if (!plan) return null;
+
+  return {
+    plan,
+    lsSubscriptionId: active.id,
+    renewsAt: active.attributes.renews_at ? new Date(active.attributes.renews_at) : null,
+  };
+}
+
 // Lemon Squeezy webhook event type helpers
 export interface LSWebhookPayload {
   meta: {

@@ -9,7 +9,7 @@ import { logger } from '../utils/logger';
 import { uploadBuffer, deleteFile } from '../services/cloudinaryService';
 import { parseResume } from '../services/resumeParser';
 import { analyzeResume, rewriteForPolished, rewriteForATS } from '../services/aiService';
-import { generatePolishedPDF, generateATSPDF } from '../services/pdfGenerator';
+import { generateBothPDFs } from '../services/pdfGenerator';
 
 const PLAN_LIMITS: Record<string, number> = {
   free: 1,
@@ -114,11 +114,10 @@ async function runPipeline(resumeId: string, userName: string, userEmail: string
     rewriteForATS(sections, analysis, resume.jobTarget),
   ]);
 
-  // Step 4: Generate PDFs (parallel)
-  const [polishedBuffer, atsBuffer] = await Promise.all([
-    generatePolishedPDF(userName, userEmail, polishedSections),
-    generateATSPDF(userName, userEmail, atsSections),
-  ]);
+  // Step 4: Generate PDFs (single browser instance to avoid OOM on free tier)
+  const { polished: polishedBuffer, ats: atsBuffer } = await generateBothPDFs(
+    userName, userEmail, polishedSections, atsSections
+  );
 
   // Step 5: Upload both PDFs (parallel)
   const [polishedUpload, atsUpload] = await Promise.all([
